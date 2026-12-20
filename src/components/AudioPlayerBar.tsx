@@ -8,6 +8,7 @@ import {
   Volume2,
   VolumeX,
   Repeat,
+  Repeat1,
   Heart,
   User,
   FileText,
@@ -17,6 +18,8 @@ import { formatTime } from '../utils/audioSynth';
 
 interface AudioPlayerBarProps {
   playerState: PlayerState;
+  isLiked?: boolean;
+  isLiking?: boolean;
   onPlayPause: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -30,6 +33,8 @@ interface AudioPlayerBarProps {
 
 export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
   playerState,
+  isLiked = false,
+  isLiking = false,
   onPlayPause,
   onPrev,
   onNext,
@@ -40,7 +45,8 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
   onToggleLike,
   onOpenLyrics,
 }) => {
-  const { currentSong, isPlaying, currentTime, duration, volume, isMuted, isLooping } = playerState;
+  const { currentSong, isPlaying, currentTime, duration, volume, isMuted, isLooping, repeatMode: rawRepeatMode } = playerState;
+  const repeatMode = rawRepeatMode || (isLooping ? 'all' : 'none');
   const progressBarRef = useRef<HTMLDivElement>(null);
 
   if (!currentSong) return null;
@@ -114,11 +120,16 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
           <div className="flex items-center gap-1 flex-shrink-0">
             <button
               type="button"
+              disabled={isLiking}
               onClick={() => onToggleLike(currentSong.id)}
-              className="p-2 rounded-xl text-slate-400 hover:text-[#FF6B35] active:scale-90 transition-all"
-              title="좋아요"
+              aria-pressed={isLiked}
+              aria-label={isLiked ? '좋아요 취소' : '좋아요'}
+              className={`p-2 rounded-xl active:scale-90 transition-all disabled:opacity-60 disabled:cursor-wait ${
+                isLiked ? 'text-[#FF6B35]' : 'text-slate-400 hover:text-[#FF6B35]'
+              }`}
+              title={isLiked ? '좋아요 취소' : '좋아요'}
             >
-              <Heart className={`w-4 h-4 ${currentSong.likes > 0 ? 'fill-[#FF6B35] text-[#FF6B35]' : ''}`} />
+              <Heart className={`w-4 h-4 transition-transform ${isLiked ? 'fill-[#FF6B35] text-[#FF6B35] scale-110' : ''}`} />
             </button>
 
             {onOpenLyrics && (
@@ -170,14 +181,26 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
             <button
               type="button"
               onClick={onToggleLoop}
-              className={`p-2 rounded-xl transition-all ${
-                isLooping
+              className={`p-2 rounded-xl transition-all relative ${
+                repeatMode === 'all'
                   ? 'text-[#FF6B35] bg-orange-100 font-black'
+                  : repeatMode === 'one'
+                  ? 'text-white bg-[#FF6B35] font-black shadow-xs'
                   : 'text-slate-400 hover:text-slate-700'
               }`}
-              title={isLooping ? '반복 켜짐' : '반복 꺼짐'}
+              title={
+                repeatMode === 'all'
+                  ? '전체 반복 재생 (새 곡 포함 무한 반복 - 클릭 시 1곡 반복)'
+                  : repeatMode === 'one'
+                  ? '현재 곡 1곡 반복 중 (클릭 시 반복 끄기)'
+                  : '반복 꺼짐 (클릭 시 전체 반복)'
+              }
             >
-              <Repeat className="w-3.5 h-3.5" />
+              {repeatMode === 'one' ? (
+                <Repeat1 className="w-3.5 h-3.5" />
+              ) : (
+                <Repeat className="w-3.5 h-3.5" />
+              )}
             </button>
           </div>
         </div>
@@ -223,11 +246,19 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
             <div className="flex items-center gap-1">
               <button
                 type="button"
+                disabled={isLiking}
                 onClick={() => onToggleLike(currentSong.id)}
-                className="p-2 rounded-xl text-slate-400 hover:text-[#FF6B35] hover:bg-orange-50 transition-colors"
-                title="좋아요"
+                aria-pressed={isLiked}
+                aria-label={isLiked ? '좋아요 취소' : '좋아요'}
+                className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-xl transition-all active:scale-95 disabled:opacity-60 disabled:cursor-wait ${
+                  isLiked
+                    ? 'text-[#FF6B35] bg-orange-50'
+                    : 'text-slate-400 hover:text-[#FF6B35] hover:bg-orange-50'
+                }`}
+                title={isLiked ? '좋아요 취소' : '좋아요'}
               >
-                <Heart className={`w-4 h-4 ${currentSong.likes > 0 ? 'fill-[#FF6B35] text-[#FF6B35]' : ''}`} />
+                <Heart className={`w-4 h-4 transition-transform ${isLiked ? 'fill-[#FF6B35] text-[#FF6B35] scale-110' : ''}`} />
+                <span className="text-xs font-bold tabular-nums">{currentSong.likes}</span>
               </button>
             </div>
           </div>
@@ -238,14 +269,34 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
               <button
                 type="button"
                 onClick={onToggleLoop}
-                className={`p-2 rounded-xl transition-all ${
-                  isLooping
-                    ? 'text-[#FF6B35] bg-orange-100 font-black'
+                className={`p-2 rounded-xl transition-all flex items-center gap-1 text-xs font-black ${
+                  repeatMode === 'all'
+                    ? 'text-[#FF6B35] bg-orange-100'
+                    : repeatMode === 'one'
+                    ? 'text-white bg-[#FF6B35] shadow-xs'
                     : 'text-slate-400 hover:text-slate-700 hover:bg-slate-100'
                 }`}
-                title={isLooping ? '반복 재생 켜짐' : '반복 재생 꺼짐'}
+                title={
+                  repeatMode === 'all'
+                    ? '전체 반복 재생 (새 곡 포함 무한 반복 - 클릭 시 1곡 반복)'
+                    : repeatMode === 'one'
+                    ? '현재 곡 1곡 반복 중 (클릭 시 반복 끄기)'
+                    : '반복 재생 꺼짐 (클릭 시 전체 반복)'
+                }
               >
-                <Repeat className="w-4 h-4" />
+                {repeatMode === 'one' ? (
+                  <>
+                    <Repeat1 className="w-4 h-4" />
+                    <span className="text-[10px] hidden md:inline">1곡</span>
+                  </>
+                ) : (
+                  <>
+                    <Repeat className="w-4 h-4" />
+                    {repeatMode === 'all' && (
+                      <span className="text-[10px] hidden md:inline">전체</span>
+                    )}
+                  </>
+                )}
               </button>
 
               <button

@@ -198,7 +198,7 @@ export const LyricsModal: React.FC<LyricsModalProps> = ({
                 이 곡은 가사 없이 업로드되었거나 연주곡(인스트루멘탈)일 수 있습니다.
               </p>
               {song.description && (
-                <div className="mt-4 p-4 rounded-2xl bg-[#FFF9F5] border border-orange-100/80 text-xs text-slate-700 max-w-md mx-auto italic font-medium">
+                <div className="mt-4 p-4 rounded-2xl bg-[#FFF9F5] border border-orange-100/80 text-xs text-slate-700 max-w-md mx-auto italic font-medium max-h-36 overflow-y-auto custom-scrollbar whitespace-pre-line leading-relaxed text-left">
                   "{song.description}"
                 </div>
               )}

@@ -1,0 +1,112 @@
+{
+  "entities": {
+    "Song": {
+      "title": "Song",
+      "description": "Student-created music track metadata stored in the archive.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{1,128}$",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "artist": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "coverUrl": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "audioUrl": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "storagePath": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "fileName": {
+          "type": "string",
+          "maxLength": 255
+        },
+        "duration": {
+          "type": "number",
+          "minimum": 0
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "lyrics": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "driveLink": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "likes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "order": {
+          "type": "number"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 50
+          },
+          "maxItems": 20
+        },
+        "chunkCount": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": ["id", "title", "artist", "coverUrl", "audioUrl", "createdAt", "likes"]
+    },
+    "SongLike": {
+      "title": "SongLike",
+      "description": "Per-browser/device like record ensuring a visitor can like each song at most once.",
+      "type": "object",
+      "properties": {
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["createdAt"]
+    }
+  },
+  "firestore": {
+    "/songs/{songId}": {
+      "schema": {
+        "$ref": "#/entities/Song"
+      },
+      "description": "Publicly readable song archive metadata; edits/uploads/deletes are gated in-app by admin mode."
+    },
+    "/songs/{songId}/chunks/{chunkId}": {
+      "schema": {
+        "type": "object"
+      },
+      "description": "Legacy audio chunk fallback documents."
+    },
+    "/songs/{songId}/likes/{voterId}": {
+      "schema": {
+        "$ref": "#/entities/SongLike"
+      },
+      "description": "One document per visitor device/browser per song; created/deleted atomically with songs/{songId}.likes."
+    }
+  }
+}

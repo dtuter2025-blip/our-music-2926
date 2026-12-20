@@ -17,6 +17,8 @@ export interface Song {
   chunkCount?: number;
 }
 
+export type RepeatMode = 'all' | 'one' | 'none';
+
 export interface PlayerState {
   currentSong: Song | null;
   isPlaying: boolean;
@@ -25,4 +27,5 @@ export interface PlayerState {
   volume: number;
   isMuted: boolean;
   isLooping: boolean;
+  repeatMode: RepeatMode;
 }

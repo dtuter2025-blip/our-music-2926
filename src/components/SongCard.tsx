@@ -6,6 +6,8 @@ interface SongCardProps {
   song: Song;
   isPlaying: boolean;
   isCurrent: boolean;
+  isLiked?: boolean;
+  isLiking?: boolean;
   onPlay: (song: Song) => void;
   onToggleLike: (id: string) => void;
   onDelete?: (id: string) => void;
@@ -26,6 +28,8 @@ export const SongCard: React.FC<SongCardProps> = ({
   song,
   isPlaying,
   isCurrent,
+  isLiked = false,
+  isLiking = false,
   onPlay,
   onToggleLike,
   onDelete,
@@ -141,15 +145,20 @@ export const SongCard: React.FC<SongCardProps> = ({
 
             <button
               type="button"
+              disabled={isLiking}
               onClick={(e) => {
                 e.stopPropagation();
                 onToggleLike(song.id);
               }}
-              className="flex items-center gap-1 bg-black/45 hover:bg-black/70 backdrop-blur-md px-2.5 py-1 rounded-full text-xs font-bold text-slate-200 hover:text-[#FF6B35] transition-colors"
-              title="좋아요"
+              aria-pressed={isLiked}
+              aria-label={isLiked ? '좋아요 취소' : '좋아요'}
+              className={`flex items-center gap-1 bg-black/45 hover:bg-black/70 backdrop-blur-md px-2.5 py-1 rounded-full text-xs font-bold transition-all active:scale-90 disabled:opacity-60 disabled:cursor-wait ${
+                isLiked ? 'text-[#FF6B35]' : 'text-slate-200 hover:text-[#FF6B35]'
+              }`}
+              title={isLiked ? '좋아요 취소' : '좋아요'}
             >
-              <Heart className={`w-3.5 h-3.5 ${song.likes > 0 ? 'fill-[#FF6B35] text-[#FF6B35]' : ''}`} />
-              <span>{song.likes}</span>
+              <Heart className={`w-3.5 h-3.5 transition-transform ${isLiked ? 'fill-[#FF6B35] text-[#FF6B35] scale-110' : ''}`} />
+              <span className="tabular-nums">{song.likes}</span>
             </button>
           </div>
         </div>
@@ -172,9 +181,11 @@ export const SongCard: React.FC<SongCardProps> = ({
           </p>
 
           {song.description && (
-            <p className="text-xs text-slate-600 mt-2.5 line-clamp-2 leading-relaxed bg-[#FFF9F5] p-2.5 rounded-2xl border border-orange-100/60 font-medium">
-              "{song.description}"
-            </p>
+            <div className="mt-2.5 bg-[#FFF9F5] p-2.5 rounded-2xl border border-orange-100/70 max-h-[4.8rem] overflow-y-auto custom-scrollbar pr-1.5">
+              <p className="text-xs text-slate-600 leading-relaxed font-medium whitespace-pre-line">
+                "{song.description}"
+              </p>
+            </div>
           )}
         </div>
 

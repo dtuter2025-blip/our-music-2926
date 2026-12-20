@@ -14,18 +14,22 @@ import {
   ShieldCheck,
   FileText,
   GripVertical,
+  Repeat,
+  Repeat1,
 } from 'lucide-react';
 import {
   collection,
   onSnapshot,
   doc,
-  deleteDoc,
-  updateDoc,
-  increment,
   query,
   orderBy,
 } from 'firebase/firestore';
-import { db } from './firebase';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+} from 'firebase/auth';
+import { db, auth, googleProvider } from './firebase';
 import { Song, PlayerState } from './types';
 import { formatTime } from './utils/audioSynth';
 import {
@@ -34,6 +38,13 @@ import {
   getLocalSongs,
   reorderSongsInStorage,
 } from './utils/audioStorage';
+import {
+  getOrCreateViewerId,
+  getCachedLikedSongIds,
+  saveCachedLikedSongIds,
+  fetchLikedStatusForSongs,
+  toggleSongLikeTransaction,
+} from './utils/likes';
 import { DriveBanner } from './components/DriveBanner';
 import { SongCard } from './components/SongCard';
 import { AudioPlayerBar } from './components/AudioPlayerBar';
@@ -42,7 +53,7 @@ import { AdminModal } from './components/AdminModal';
 import { LyricsModal } from './components/LyricsModal';
 import { EditSongModal } from './components/EditSongModal';
 
-const ADMIN_PASSWORD = 'gksksla0316';
+const ADMIN_EMAIL = 'dtuter2025@gmail.com';
 
 export default function App() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -51,14 +62,13 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [loadingAudioId, setLoadingAudioId] = useState<string | null>(null);
 
-  // Admin Mode State (Persisted in sessionStorage)
-  const [isAdmin, setIsAdmin] = useState<boolean>(() => {
-    return sessionStorage.getItem('app_is_admin') === 'true';
-  });
+  // Admin Mode State (Verified via Firebase Google Sign-In)
+  const [isAdmin, setIsAdmin] = useState<boolean>(false);
+  const [adminEmail, setAdminEmail] = useState<string | null>(null);
   const [isAdminModalOpen, setIsAdminModalOpen] = useState(false);
   const [adminNotice, setAdminNotice] = useState<string>('');
 
-  // Player State
+  // Player State - default to 'all' playlist continuous loop mode
   const [playerState, setPlayerState] = useState<PlayerState>({
     currentSong: null,
     isPlaying: false,
@@ -66,8 +76,16 @@ export default function App() {
     duration: 0,
     volume: 0.8,
     isMuted: false,
-    isLooping: false,
+    isLooping: true,
+    repeatMode: 'all',
   });
+
+  // Always keep fresh references to eliminate stale closure bugs during playback transitions
+  const songsRef = useRef<Song[]>(songs);
+  songsRef.current = songs;
+
+  const playerStateRef = useRef<PlayerState>(playerState);
+  playerStateRef.current = playerState;
 
   // Filter & Search State
   const [searchQuery, setSearchQuery] = useState('');
@@ -84,6 +102,15 @@ export default function App() {
   const [isLyricsModalOpen, setIsLyricsModalOpen] = useState(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editingSong, setEditingSong] = useState<Song | null>(null);
+
+  // Per-browser/device Like State (YouTube-style 1 like per song, toggle on/off)
+  const [viewerId] = useState<string>(() => getOrCreateViewerId());
+  const [likedSongIds, setLikedSongIds] = useState<Set<string>>(() => getCachedLikedSongIds());
+  const [likingIds, setLikingIds] = useState<Set<string>>(() => new Set());
+  const likingIdsRef = useRef<Set<string>>(new Set());
+  const checkedLikeSongIdsRef = useRef<Set<string>>(new Set());
+  const likedSongIdsRef = useRef<Set<string>>(likedSongIds);
+  likedSongIdsRef.current = likedSongIds;
 
   // Admin Drag & Drop Handlers
   const handleDragStart = (e: React.DragEvent, id: string) => {
@@ -176,17 +203,25 @@ export default function App() {
     }
   };
 
-  // Clean up any leftover sample-track-1 on mount if present
+  // Track Firebase Google Auth state for Admin Mode (listeners do NOT need to log in)
   useEffect(() => {
-    const cleanSampleTrack = async () => {
-      try {
-        const sampleRef = doc(db, 'songs', 'sample-track-1');
-        await deleteDoc(sampleRef);
-      } catch (e) {
-        // ignore
-      }
-    };
-    cleanSampleTrack();
+    // Remove legacy client-side password flag if present
+    try {
+      sessionStorage.removeItem('app_is_admin');
+    } catch {
+      // ignore
+    }
+
+    const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
+      const normalizedEmail = user?.email?.toLowerCase() ?? '';
+      const authorized = Boolean(
+        user && user.emailVerified && normalizedEmail === ADMIN_EMAIL
+      );
+      setIsAdmin(authorized);
+      setAdminEmail(authorized ? user?.email ?? ADMIN_EMAIL : null);
+    });
+
+    return () => unsubscribeAuth();
   }, []);
 
   // Subscribe to Firestore real-time updates & load local songs
@@ -272,7 +307,149 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
-  // Audio element event listeners
+  // Verify this visitor's like status once for each newly seen song ID
+  const songIdsKey = songs.map((s) => s.id).sort().join('|');
+  useEffect(() => {
+    if (!songIdsKey || !viewerId) return;
+    const uncheckedIds = songIdsKey
+      .split('|')
+      .filter((id) => id && !checkedLikeSongIdsRef.current.has(id));
+    if (uncheckedIds.length === 0) return;
+
+    uncheckedIds.forEach((id) => checkedLikeSongIdsRef.current.add(id));
+    let cancelled = false;
+
+    fetchLikedStatusForSongs(uncheckedIds, viewerId).then(
+      ({ likedIds, unlikedIds, failedIds }) => {
+        if (cancelled) return;
+        failedIds.forEach((id) => checkedLikeSongIdsRef.current.delete(id));
+        if (likedIds.length === 0 && unlikedIds.length === 0) return;
+
+        setLikedSongIds((prev) => {
+          const next = new Set<string>(prev);
+          let changed = false;
+          likedIds.forEach((id) => {
+            if (!next.has(id) && !likingIdsRef.current.has(id)) {
+              next.add(id);
+              changed = true;
+            }
+          });
+          unlikedIds.forEach((id) => {
+            if (next.has(id) && !likingIdsRef.current.has(id)) {
+              next.delete(id);
+              changed = true;
+            }
+          });
+          if (!changed) return prev;
+          saveCachedLikedSongIds(next);
+          return next;
+        });
+      }
+    );
+
+    return () => {
+      cancelled = true;
+    };
+  }, [songIdsKey, viewerId]);
+
+  // Play a specific song
+  const handlePlaySong = async (song: Song) => {
+    const audio = audioRef.current;
+    if (!audio) return;
+
+    if (playerStateRef.current.currentSong?.id === song.id && audio.src) {
+      if (playerStateRef.current.isPlaying) {
+        audio.pause();
+        setPlayerState((prev) => ({ ...prev, isPlaying: false }));
+      } else {
+        audio.play().then(() => {
+          setPlayerState((prev) => ({ ...prev, isPlaying: true }));
+        }).catch(console.warn);
+      }
+    } else {
+      setPlayerState((prev) => ({
+        ...prev,
+        currentSong: song,
+        currentTime: 0,
+        isPlaying: true,
+      }));
+
+      try {
+        setLoadingAudioId(song.id);
+        const playableUrl = await getPlayableAudioUrl(song);
+        audio.src = playableUrl;
+        audio.currentTime = 0;
+        audio.load();
+        await audio.play();
+        setPlayerState((prev) => ({ ...prev, isPlaying: true }));
+      } catch (err) {
+        console.warn('Audio play error:', err);
+      } finally {
+        setLoadingAudioId(null);
+      }
+    }
+  };
+
+  // Next / Prev Song (always reads current songsRef to include newly uploaded songs immediately)
+  const handleNextSong = () => {
+    const currentList = songsRef.current;
+    if (currentList.length === 0) return;
+    const currentSongId = playerStateRef.current.currentSong?.id;
+    const currentIndex = currentList.findIndex((s) => s.id === currentSongId);
+    const nextIndex = currentIndex >= 0 ? (currentIndex + 1) % currentList.length : 0;
+    handlePlaySong(currentList[nextIndex]);
+  };
+
+  const handlePrevSong = () => {
+    const currentList = songsRef.current;
+    if (currentList.length === 0) return;
+    const currentSongId = playerStateRef.current.currentSong?.id;
+    const currentIndex = currentList.findIndex((s) => s.id === currentSongId);
+    const prevIndex = currentIndex >= 0 ? (currentIndex - 1 + currentList.length) % currentList.length : 0;
+    handlePlaySong(currentList[prevIndex]);
+  };
+
+  // Play / Pause Toggle
+  const handlePlayPause = async () => {
+    const audio = audioRef.current;
+    if (!audio || !playerStateRef.current.currentSong) return;
+
+    if (playerStateRef.current.isPlaying) {
+      audio.pause();
+      setPlayerState((prev) => ({ ...prev, isPlaying: false }));
+    } else {
+      if (!audio.src) {
+        await handlePlaySong(playerStateRef.current.currentSong);
+      } else {
+        audio.play().then(() => {
+          setPlayerState((prev) => ({ ...prev, isPlaying: true }));
+        }).catch(console.warn);
+      }
+    }
+  };
+
+  // Toggle Repeat Mode ('all' -> 'one' -> 'none' -> 'all')
+  const handleToggleLoop = () => {
+    setPlayerState((prev) => {
+      const curMode = prev.repeatMode || (prev.isLooping ? 'all' : 'none');
+      let nextMode: 'all' | 'one' | 'none';
+      if (curMode === 'all') {
+        nextMode = 'one';
+      } else if (curMode === 'one') {
+        nextMode = 'none';
+      } else {
+        nextMode = 'all';
+      }
+
+      return {
+        ...prev,
+        repeatMode: nextMode,
+        isLooping: nextMode !== 'none',
+      };
+    });
+  };
+
+  // Audio element event listeners (clean effect using refs: guaranteed no stale closures!)
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
@@ -293,11 +470,32 @@ export default function App() {
     };
 
     const handleEnded = () => {
-      if (playerState.isLooping) {
+      const state = playerStateRef.current;
+      const currentList = songsRef.current;
+
+      // 1. One-track loop mode ('one')
+      if (state.repeatMode === 'one') {
         audio.currentTime = 0;
         audio.play().catch(console.warn);
-      } else {
-        handleNextSong();
+        return;
+      }
+
+      // 2. Continuous playlist repeat ('all' or 'none')
+      if (currentList.length === 0) return;
+      const currentSongId = state.currentSong?.id;
+      const currentIndex = currentList.findIndex((s) => s.id === currentSongId);
+
+      // If repeatMode is explicitly 'none' and we reached the last song in playlist:
+      if (state.repeatMode === 'none' && currentIndex >= 0 && currentIndex === currentList.length - 1) {
+        setPlayerState((prev) => ({ ...prev, isPlaying: false, currentTime: 0 }));
+        return;
+      }
+
+      // Default / 'all' mode: continuously loop through entire playlist including newly uploaded tracks!
+      const nextIndex = currentIndex >= 0 ? (currentIndex + 1) % currentList.length : 0;
+      const nextSong = currentList[nextIndex];
+      if (nextSong) {
+        handlePlaySong(nextSong);
       }
     };
 
@@ -310,22 +508,65 @@ export default function App() {
       audio.removeEventListener('loadedmetadata', handleLoadedMetadata);
       audio.removeEventListener('ended', handleEnded);
     };
-  }, [playerState.isLooping, songs]);
+  }, []);
 
-  // Admin login handler
-  const handleAdminLogin = (password: string): boolean => {
-    if (password === ADMIN_PASSWORD) {
+  // Admin Google Sign-In handler
+  const handleAdminLogin = async (): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      const email = cred.user.email?.toLowerCase() ?? '';
+      if (!cred.user.emailVerified || email !== ADMIN_EMAIL) {
+        await signOut(auth);
+        setIsAdmin(false);
+        setAdminEmail(null);
+        return {
+          ok: false,
+          error: '관리자 권한이 없는 Google 계정입니다. 허용된 관리자 계정으로 로그인해주세요.',
+        };
+      }
       setIsAdmin(true);
-      sessionStorage.setItem('app_is_admin', 'true');
-      return true;
+      setAdminEmail(cred.user.email ?? ADMIN_EMAIL);
+      return { ok: true };
+    } catch (err: any) {
+      const code = err?.code || '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return { ok: false };
+      }
+      if (code === 'auth/popup-blocked') {
+        return {
+          ok: false,
+          error: '브라우저 팝업이 차단되었습니다. 팝업 허용 후 다시 시도해주세요.',
+        };
+      }
+      if (code === 'auth/unauthorized-domain') {
+        return {
+          ok: false,
+          error: '이 사이트 도메인이 Firebase Authentication 승인된 도메인에 등록되어 있지 않습니다.',
+        };
+      }
+      if (code === 'auth/operation-not-allowed') {
+        return {
+          ok: false,
+          error: 'Firebase 콘솔에서 Google 로그인 제공업체가 활성화되어 있지 않습니다.',
+        };
+      }
+      console.error('Admin Google sign-in error:', err);
+      return {
+        ok: false,
+        error: 'Google 로그인에 실패했습니다. 잠시 후 다시 시도해주세요.',
+      };
     }
-    return false;
   };
 
   // Admin logout handler
-  const handleAdminLogout = () => {
+  const handleAdminLogout = async () => {
+    try {
+      await signOut(auth);
+    } catch (err) {
+      console.warn('Admin sign-out notice:', err);
+    }
     setIsAdmin(false);
-    sessionStorage.removeItem('app_is_admin');
+    setAdminEmail(null);
   };
 
   // Upload request handler (checks admin access)
@@ -333,80 +574,9 @@ export default function App() {
     if (isAdmin) {
       setIsUploadModalOpen(true);
     } else {
-      setAdminNotice('음원 업로드 및 삭제는 관리자만 가능합니다. 관리자 비밀번호를 입력해주세요.');
+      setAdminNotice('음원 업로드·수정·삭제는 관리자만 가능합니다. 관리자 Google 계정으로 로그인해주세요.');
       setIsAdminModalOpen(true);
     }
-  };
-
-  // Play a specific song
-  const handlePlaySong = async (song: Song) => {
-    const audio = audioRef.current;
-    if (!audio) return;
-
-    if (playerState.currentSong?.id === song.id && audio.src) {
-      if (playerState.isPlaying) {
-        audio.pause();
-        setPlayerState((prev) => ({ ...prev, isPlaying: false }));
-      } else {
-        audio.play().then(() => {
-          setPlayerState((prev) => ({ ...prev, isPlaying: true }));
-        }).catch(console.warn);
-      }
-    } else {
-      setPlayerState((prev) => ({
-        ...prev,
-        currentSong: song,
-        currentTime: 0,
-        isPlaying: true,
-      }));
-
-      try {
-        setLoadingAudioId(song.id);
-        const playableUrl = await getPlayableAudioUrl(song);
-        audio.src = playableUrl;
-        audio.load();
-        await audio.play();
-        setPlayerState((prev) => ({ ...prev, isPlaying: true }));
-      } catch (err) {
-        console.warn('Audio play error:', err);
-      } finally {
-        setLoadingAudioId(null);
-      }
-    }
-  };
-
-  // Play / Pause Toggle
-  const handlePlayPause = async () => {
-    const audio = audioRef.current;
-    if (!audio || !playerState.currentSong) return;
-
-    if (playerState.isPlaying) {
-      audio.pause();
-      setPlayerState((prev) => ({ ...prev, isPlaying: false }));
-    } else {
-      if (!audio.src) {
-        await handlePlaySong(playerState.currentSong);
-      } else {
-        audio.play().then(() => {
-          setPlayerState((prev) => ({ ...prev, isPlaying: true }));
-        }).catch(console.warn);
-      }
-    }
-  };
-
-  // Next / Prev Song
-  const handleNextSong = () => {
-    if (songs.length === 0) return;
-    const currentIndex = songs.findIndex((s) => s.id === playerState.currentSong?.id);
-    const nextIndex = (currentIndex + 1) % songs.length;
-    handlePlaySong(songs[nextIndex]);
-  };
-
-  const handlePrevSong = () => {
-    if (songs.length === 0) return;
-    const currentIndex = songs.findIndex((s) => s.id === playerState.currentSong?.id);
-    const prevIndex = (currentIndex - 1 + songs.length) % songs.length;
-    handlePlaySong(songs[prevIndex]);
   };
 
   // Seek
@@ -436,19 +606,90 @@ export default function App() {
     }
   };
 
-  const handleToggleLoop = () => {
-    setPlayerState((prev) => ({ ...prev, isLooping: !prev.isLooping }));
-  };
-
-  // Like Song in Firestore
+  // Toggle Like Song in Firestore (1 like per browser/device, atomic +1 / -1)
   const handleToggleLike = async (id: string) => {
+    if (likingIdsRef.current.has(id)) return;
+
+    const targetSong = songsRef.current.find((s) => s.id === id);
+    if (!targetSong) return;
+
+    const wasLiked = likedSongIdsRef.current.has(id);
+    const prevLikes =
+      typeof targetSong.likes === 'number' && Number.isFinite(targetSong.likes)
+        ? Math.max(0, Math.floor(targetSong.likes))
+        : 0;
+    const optimisticLiked = !wasLiked;
+    const optimisticLikes = optimisticLiked ? prevLikes + 1 : Math.max(0, prevLikes - 1);
+
+    likingIdsRef.current.add(id);
+    setLikingIds(new Set(likingIdsRef.current));
+
+    // Optimistic UI update for snappy feedback
+    setLikedSongIds((prev) => {
+      const next = new Set<string>(prev);
+      if (optimisticLiked) {
+        next.add(id);
+      } else {
+        next.delete(id);
+      }
+      saveCachedLikedSongIds(next);
+      return next;
+    });
+    setSongs((prev) =>
+      prev.map((s) => (s.id === id ? { ...s, likes: optimisticLikes } : s))
+    );
+    setPlayerState((prev) =>
+      prev.currentSong?.id === id
+        ? { ...prev, currentSong: { ...prev.currentSong, likes: optimisticLikes } }
+        : prev
+    );
+
     try {
-      const songRef = doc(db, 'songs', id);
-      await updateDoc(songRef, {
-        likes: increment(1),
+      const result = await toggleSongLikeTransaction(id, viewerId);
+      checkedLikeSongIdsRef.current.add(id);
+
+      setLikedSongIds((prev) => {
+        const next = new Set<string>(prev);
+        if (result.liked) {
+          next.add(id);
+        } else {
+          next.delete(id);
+        }
+        saveCachedLikedSongIds(next);
+        return next;
       });
+      setSongs((prev) =>
+        prev.map((s) => (s.id === id ? { ...s, likes: result.likes } : s))
+      );
+      setPlayerState((prev) =>
+        prev.currentSong?.id === id
+          ? { ...prev, currentSong: { ...prev.currentSong, likes: result.likes } }
+          : prev
+      );
     } catch (err) {
-      console.error('Failed to update likes:', err);
+      // Roll back optimistic state on failure
+      console.error('Failed to toggle like:', err);
+      setLikedSongIds((prev) => {
+        const next = new Set<string>(prev);
+        if (wasLiked) {
+          next.add(id);
+        } else {
+          next.delete(id);
+        }
+        saveCachedLikedSongIds(next);
+        return next;
+      });
+      setSongs((prev) =>
+        prev.map((s) => (s.id === id ? { ...s, likes: prevLikes } : s))
+      );
+      setPlayerState((prev) =>
+        prev.currentSong?.id === id
+          ? { ...prev, currentSong: { ...prev.currentSong, likes: prevLikes } }
+          : prev
+      );
+    } finally {
+      likingIdsRef.current.delete(id);
+      setLikingIds(new Set(likingIdsRef.current));
     }
   };
 
@@ -637,9 +878,11 @@ export default function App() {
                     </div>
                   )}
                   {currentTrack.description && (
-                    <p className="text-xs sm:text-sm text-slate-600 max-w-md bg-[#FFF9F5] p-3 rounded-2xl border border-orange-100/60 font-medium mt-1">
-                      "{currentTrack.description}"
-                    </p>
+                    <div className="mt-1.5 max-w-md w-full bg-[#FFF9F5] p-3 rounded-2xl border border-orange-100/70 max-h-[5.5rem] overflow-y-auto custom-scrollbar pr-2">
+                      <p className="text-xs sm:text-sm text-slate-600 font-medium leading-relaxed whitespace-pre-line">
+                        "{currentTrack.description}"
+                      </p>
+                    </div>
                   )}
 
                   <div className="flex items-center gap-2 mt-2">
@@ -700,7 +943,40 @@ export default function App() {
                 </div>
 
                 {/* Control Buttons */}
-                <div className="flex items-center justify-center gap-6 pt-1">
+                <div className="flex items-center justify-center gap-3 sm:gap-5 pt-1">
+                  <button
+                    type="button"
+                    onClick={handleToggleLoop}
+                    className={`p-2.5 sm:p-3 rounded-2xl transition-all flex items-center gap-1.5 text-xs font-black ${
+                      playerState.repeatMode === 'all'
+                        ? 'text-[#FF6B35] bg-orange-100 shadow-xs'
+                        : playerState.repeatMode === 'one'
+                        ? 'text-white bg-[#FF6B35] shadow-md shadow-orange-300'
+                        : 'text-slate-400 hover:text-slate-600 hover:bg-white'
+                    }`}
+                    title={
+                      playerState.repeatMode === 'all'
+                        ? '전체 반복 재생 (새 곡 포함 무한 반복 - 클릭 시 1곡 반복)'
+                        : playerState.repeatMode === 'one'
+                        ? '현재 곡 1곡 반복 중 (클릭 시 반복 끄기)'
+                        : '반복 꺼짐 (클릭 시 전체 반복)'
+                    }
+                  >
+                    {playerState.repeatMode === 'one' ? (
+                      <>
+                        <Repeat1 className="w-5 h-5" />
+                        <span className="text-[11px]">1곡</span>
+                      </>
+                    ) : (
+                      <>
+                        <Repeat className="w-5 h-5" />
+                        {playerState.repeatMode === 'all' && (
+                          <span className="text-[11px]">전체</span>
+                        )}
+                      </>
+                    )}
+                  </button>
+
                   <button
                     type="button"
                     onClick={handlePrevSong}
@@ -890,6 +1166,8 @@ export default function App() {
                     song={song}
                     isPlaying={playerState.isPlaying}
                     isCurrent={playerState.currentSong?.id === song.id}
+                    isLiked={likedSongIds.has(song.id)}
+                    isLiking={likingIds.has(song.id)}
                     onPlay={handlePlaySong}
                     onToggleLike={handleToggleLike}
                     onDelete={isAdmin ? handleDeleteSong : undefined}
@@ -914,10 +1192,19 @@ export default function App() {
         </section>
       </main>
 
+      {/* Footer */}
+      <footer className="w-full border-t border-orange-100/70 py-8 text-center mt-auto">
+        <p className="text-xs text-slate-400 font-normal tracking-wide">
+          © 2026. Designed & Developed by AI Thinking Lab. All rights reserved
+        </p>
+      </footer>
+
       {/* Persistent Responsive Audio Player Bar */}
       {playerState.currentSong && (
         <AudioPlayerBar
           playerState={playerState}
+          isLiked={likedSongIds.has(playerState.currentSong.id)}
+          isLiking={likingIds.has(playerState.currentSong.id)}
           onPlayPause={handlePlayPause}
           onPrev={handlePrevSong}
           onNext={handleNextSong}
@@ -945,6 +1232,7 @@ export default function App() {
       <AdminModal
         isOpen={isAdminModalOpen}
         isAdmin={isAdmin}
+        adminEmail={adminEmail}
         notice={adminNotice}
         onClose={() => {
           setIsAdminModalOpen(false);

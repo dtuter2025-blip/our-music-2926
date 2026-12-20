@@ -1,11 +1,79 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /songs/{songId} {
-      allow read, write: if true;
+    function isValidId(id) {
+      return id is string &&
+        id.size() >= 1 &&
+        id.size() <= 128 &&
+        id.matches('^[a-zA-Z0-9_\\-]+$');
     }
-    match /songs/{songId}/{document=**} {
-      allow read, write: if true;
+
+    function isAdmin() {
+      return request.auth != null &&
+        request.auth.token.email == 'dtuter2025@gmail.com' &&
+        request.auth.token.email_verified == true;
+    }
+
+    function isValidLikeCountUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes']) &&
+        request.resource.data.likes is int &&
+        request.resource.data.likes >= 0 &&
+        (
+          request.resource.data.likes == resource.data.get('likes', 0) + 1 ||
+          request.resource.data.likes == (
+            resource.data.get('likes', 0) > 0 ? resource.data.get('likes', 0) - 1 : 0
+          )
+        );
+    }
+
+    // Main song archive metadata:
+    // - Anyone with the link can listen (read)
+    // - Only the verified admin Google account can create, edit metadata/order, or delete songs
+    // - Visitors can only atomically increment/decrement the 'likes' field by 1
+    match /songs/{songId} {
+      allow read: if true;
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() || isValidLikeCountUpdate();
+    }
+
+    // Legacy audio chunk fallback subcollection.
+    match /songs/{songId}/chunks/{chunkId} {
+      allow read: if isValidId(songId) && isValidId(chunkId);
+      allow write: if isAdmin() && isValidId(songId) && isValidId(chunkId);
+    }
+
+    // Per-visitor like toggle subcollection:
+    // - Visitors can check their own like doc via get (no listing/scraping)
+    // - Create/delete must atomically adjust parent songs/{songId}.likes by +1 / -1
+    match /songs/{songId}/likes/{voterId} {
+      allow get: if isValidId(songId) && isValidId(voterId);
+      allow list: if false;
+      allow update: if false;
+
+      allow create: if isValidId(songId) &&
+        isValidId(voterId) &&
+        request.resource.data.keys().hasAll(['createdAt']) &&
+        request.resource.data.keys().hasOnly(['createdAt']) &&
+        request.resource.data.createdAt == request.time &&
+        exists(/databases/$(database)/documents/songs/$(songId)) &&
+        (
+          getAfter(/databases/$(database)/documents/songs/$(songId)).data.likes ==
+          get(/databases/$(database)/documents/songs/$(songId)).data.get('likes', 0) + 1
+        );
+
+      allow delete: if isAdmin() || (
+        isValidId(songId) &&
+        isValidId(voterId) &&
+        exists(/databases/$(database)/documents/songs/$(songId)) &&
+        (
+          getAfter(/databases/$(database)/documents/songs/$(songId)).data.likes ==
+          (
+            get(/databases/$(database)/documents/songs/$(songId)).data.get('likes', 0) > 0
+              ? get(/databases/$(database)/documents/songs/$(songId)).data.get('likes', 0) - 1
+              : 0
+          )
+        )
+      );
     }
   }
 }
